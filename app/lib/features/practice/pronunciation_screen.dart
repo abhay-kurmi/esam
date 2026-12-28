@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 import '../../core/providers/app_providers.dart';
+import '../../core/services/esam_tts.dart';
 import '../../core/theme/esam_theme.dart';
 import '../../core/widgets/esam_components.dart';
 
@@ -16,8 +18,23 @@ class PronunciationScreen extends ConsumerStatefulWidget {
 class _PronunciationScreenState extends ConsumerState<PronunciationScreen> {
   final _targetCtrl = TextEditingController(text: 'She remained resilient despite the setbacks.');
   final _spokenCtrl = TextEditingController();
+  final SpeechToText _stt = SpeechToText();
+  final EsamTts _tts = EsamTts();
   bool _recording = false;
   Map<String, dynamic>? _result;
+
+  @override
+  void dispose() {
+    _stt.stop();
+    _tts.stop();
+    _targetCtrl.dispose();
+    _spokenCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _listenExample() async {
+    await _tts.speak(_targetCtrl.text.trim());
+  }
 
   Future<void> _toggleMic() async {
     if (!_recording) {
@@ -26,8 +43,26 @@ class _PronunciationScreenState extends ConsumerState<PronunciationScreen> {
         if (mounted) showEsamToast(context, 'Microphone permission denied.', isError: true);
         return;
       }
+      final ready = await _stt.initialize();
+      if (!ready) {
+        if (mounted) showEsamToast(context, 'Speech recognition unavailable on this device.', isError: true);
+        return;
+      }
+      setState(() => _recording = true);
+      await _stt.listen(
+        localeId: 'en_US',
+        onResult: (res) {
+          if (!mounted) return;
+          setState(() => _spokenCtrl.text = res.recognizedWords);
+          if (res.finalResult) {
+            setState(() => _recording = false);
+          }
+        },
+      );
+    } else {
+      await _stt.stop();
+      setState(() => _recording = false);
     }
-    setState(() => _recording = !_recording);
   }
 
   Future<void> _analyze() async {
@@ -56,14 +91,23 @@ class _PronunciationScreenState extends ConsumerState<PronunciationScreen> {
         padding: const EdgeInsets.all(EsamSpacing.md),
         children: [
           EsamTextField(controller: _targetCtrl, label: 'Target Word or Sentence', maxLines: 2),
-          const SizedBox(height: 12),
-          EsamTextField(controller: _spokenCtrl, label: 'Spoken Transcript (or record below)', maxLines: 2),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: _listenExample,
+              icon: const Icon(Icons.volume_up),
+              label: const Text('Hear Pronunciation'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          EsamTextField(controller: _spokenCtrl, label: 'Spoken Transcript (tap Record below)', maxLines: 2),
           const SizedBox(height: 14),
           Row(
             children: [
               Expanded(
                 child: EsamSecondaryButton(
-                  label: _recording ? 'Stop Recording' : 'Record Audio',
+                  label: _recording ? 'Stop Recording' : 'Record Voice',
                   icon: _recording ? Icons.stop : Icons.mic,
                   onPressed: _toggleMic,
                 ),

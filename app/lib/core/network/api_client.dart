@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import '../router/app_router.dart';
 import '../storage/token_storage.dart';
 
 class ApiException implements Exception {
@@ -42,6 +43,8 @@ class EsamApiClient {
               err.requestOptions.headers['Authorization'] = 'Bearer $token';
               final retryResp = await _dio.fetch(err.requestOptions);
               return handler.resolve(retryResp);
+            } else {
+              esamRouter.go('/auth');
             }
           }
           handler.next(err);

@@ -2,7 +2,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 import '../../core/providers/app_providers.dart';
+import '../../core/services/esam_tts.dart';
 import '../../core/theme/esam_theme.dart';
 import '../../core/widgets/esam_components.dart';
 
@@ -21,10 +23,17 @@ class _LiveSpeakingScreenState extends ConsumerState<LiveSpeakingScreen> {
   bool _connected = false;
   bool _muted = false;
   bool _aiSpeaking = false;
+  bool _listening = false;
+  String _livePartial = '';
   int _seconds = 0;
   Timer? _timer;
   final List<Map<String, String>> _transcript = [];
   final _utteranceCtrl = TextEditingController();
+  final _scrollCtrl = ScrollController();
+
+  final SpeechToText _stt = SpeechToText();
+  final EsamTts _tts = EsamTts();
+  bool _sttReady = false;
 
   final _modes = const [
     ('free_conversation', 'Free Conversation'),
@@ -40,10 +49,83 @@ class _LiveSpeakingScreenState extends ConsumerState<LiveSpeakingScreen> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    _initTts();
+  }
+
+  Future<void> _initTts() async {
+    _tts.setCompletionHandler(() {
+      if (!mounted) return;
+      setState(() => _aiSpeaking = false);
+      if (_connected && !_muted) {
+        _startListening();
+      }
+    });
+  }
+
+  @override
   void dispose() {
     _timer?.cancel();
     _utteranceCtrl.dispose();
+    _scrollCtrl.dispose();
+    _stt.stop();
+    _tts.stop();
     super.dispose();
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollCtrl.hasClients) {
+        _scrollCtrl.animateTo(
+          _scrollCtrl.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  Future<void> _speakAi(String text) async {
+    if (text.trim().isEmpty) return;
+    await _stt.stop();
+    if (mounted) {
+      setState(() {
+        _listening = false;
+        _aiSpeaking = true;
+        _status = 'ESAM is speaking...';
+      });
+    }
+    await _tts.speak(text);
+  }
+
+  Future<void> _startListening() async {
+    if (!_connected || _muted || _aiSpeaking || !_sttReady) return;
+    if (_stt.isListening) return;
+    if (mounted) {
+      setState(() {
+        _listening = true;
+        _livePartial = '';
+        _status = 'Listening to your voice...';
+      });
+    }
+    await _stt.listen(
+      localeId: 'en_US',
+      listenFor: const Duration(seconds: 30),
+      pauseFor: const Duration(seconds: 3),
+      onResult: (result) {
+        if (!mounted) return;
+        setState(() => _livePartial = result.recognizedWords);
+        if (result.finalResult && result.recognizedWords.trim().isNotEmpty) {
+          final spoken = result.recognizedWords.trim();
+          setState(() {
+            _listening = false;
+            _livePartial = '';
+          });
+          _submitTurn(spoken);
+        }
+      },
+    );
   }
 
   Future<void> _startSession() async {
@@ -60,19 +142,34 @@ class _LiveSpeakingScreenState extends ConsumerState<LiveSpeakingScreen> {
     try {
       final session = await api.post('/voice/session', data: {'mode': _mode, 'feedback_mode': _feedbackMode});
       _conversationId = session['conversation_id'];
-
-      // Request short-lived ephemeral WebRTC session token from backend
       await api.post('/voice/token', data: {'conversation_id': _conversationId});
 
+      _sttReady = await _stt.initialize(
+        onStatus: (s) {
+          if (!mounted) return;
+          if ((s == 'done' || s == 'notListening') && _listening) {
+            setState(() => _listening = false);
+            if (_connected && !_muted && !_aiSpeaking) {
+              Future.delayed(const Duration(milliseconds: 400), _startListening);
+            }
+          }
+        },
+        onError: (_) {
+          if (mounted) setState(() => _listening = false);
+        },
+      );
+
+      const greeting = 'Hi! I am ESAM. Start speaking whenever you are ready.';
       setState(() {
         _connected = true;
-        _status = 'Connected (WebRTC Live)';
+        _muted = false;
         _seconds = 0;
-        _transcript.add({'sender': 'ai', 'text': 'Hi! I am ESAM. Start speaking whenever you are ready.'});
+        _transcript.add({'sender': 'ai', 'text': greeting});
       });
       _timer = Timer.periodic(const Duration(seconds: 1), (_) {
         if (mounted) setState(() => _seconds++);
       });
+      await _speakAi(greeting);
     } catch (e) {
       setState(() {
         _connected = false;
@@ -81,35 +178,58 @@ class _LiveSpeakingScreenState extends ConsumerState<LiveSpeakingScreen> {
     }
   }
 
-  Future<void> _sendTranscriptTurn() async {
-    if (_conversationId == null || _utteranceCtrl.text.trim().isEmpty) return;
-    final text = _utteranceCtrl.text.trim();
-    _utteranceCtrl.clear();
+  Future<void> _submitTurn(String text) async {
+    if (_conversationId == null || text.trim().isEmpty) return;
     setState(() {
       _transcript.add({'sender': 'user', 'text': text});
-      _aiSpeaking = true;
+      _status = 'ESAM is thinking...';
     });
+    _scrollToBottom();
+
     try {
       final res = await ref.read(apiClientProvider).post(
         '/conversations/$_conversationId/messages',
         data: {'content': text},
       );
+      final reply = (res['reply'] ?? '').toString();
       if (mounted) {
         setState(() {
-          _aiSpeaking = false;
-          _transcript.add({'sender': 'ai', 'text': res['reply'] ?? ''});
+          _transcript.add({'sender': 'ai', 'text': reply});
         });
+        _scrollToBottom();
+        await _speakAi(reply);
       }
     } catch (e) {
       if (mounted) {
-        setState(() => _aiSpeaking = false);
+        setState(() => _status = 'Turn error: $e');
         showEsamToast(context, e.toString(), isError: true);
       }
     }
   }
 
+  Future<void> _toggleMute() async {
+    setState(() => _muted = !_muted);
+    if (_muted) {
+      await _stt.stop();
+      setState(() {
+        _listening = false;
+        _status = 'Microphone muted';
+      });
+    } else {
+      await _startListening();
+    }
+  }
+
+  Future<void> _interruptAi() async {
+    await _tts.stop();
+    setState(() => _aiSpeaking = false);
+    if (!_muted) await _startListening();
+  }
+
   Future<void> _endSession() async {
     _timer?.cancel();
+    await _stt.stop();
+    await _tts.stop();
     if (_conversationId != null) {
       try {
         await ref.read(apiClientProvider).post(
@@ -121,6 +241,8 @@ class _LiveSpeakingScreenState extends ConsumerState<LiveSpeakingScreen> {
     if (mounted) {
       setState(() {
         _connected = false;
+        _listening = false;
+        _aiSpeaking = false;
         _status = 'Session ended (${_seconds}s)';
       });
     }
@@ -180,13 +302,17 @@ class _LiveSpeakingScreenState extends ConsumerState<LiveSpeakingScreen> {
                 color: (_connected ? EsamColors.success : EsamColors.warning).withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(EsamRadius.sm),
               ),
-              child: Text('Status: $_status', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+              child: Text(
+                _livePartial.isNotEmpty ? 'Hearing: "$_livePartial"' : 'Status: $_status',
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+              ),
             ),
             const SizedBox(height: 12),
             Expanded(
               child: _transcript.isEmpty
-                  ? const Center(child: Text('Tap Start Speaking to begin a real-time WebRTC voice session.'))
+                  ? const Center(child: Text('Tap Start Speaking to talk naturally with ESAM.'))
                   : ListView.builder(
+                      controller: _scrollCtrl,
                       itemCount: _transcript.length,
                       itemBuilder: (context, i) => EsamChatBubble(
                         text: _transcript[i]['text'] ?? '',
@@ -201,7 +327,16 @@ class _LiveSpeakingScreenState extends ConsumerState<LiveSpeakingScreen> {
                     child: EsamTextField(controller: _utteranceCtrl, label: 'Or type live utterance...'),
                   ),
                   const SizedBox(width: 8),
-                  IconButton.filled(onPressed: _sendTranscriptTurn, icon: const Icon(Icons.send)),
+                  IconButton.filled(
+                    onPressed: () {
+                      final t = _utteranceCtrl.text.trim();
+                      if (t.isNotEmpty) {
+                        _utteranceCtrl.clear();
+                        _submitTurn(t);
+                      }
+                    },
+                    icon: const Icon(Icons.send),
+                  ),
                 ],
               ),
               const SizedBox(height: 10),
@@ -211,13 +346,13 @@ class _LiveSpeakingScreenState extends ConsumerState<LiveSpeakingScreen> {
               children: [
                 if (_connected)
                   IconButton.filledTonal(
-                    onPressed: () => setState(() => _muted = !_muted),
-                    icon: Icon(_muted ? Icons.mic_off : Icons.mic),
+                    onPressed: _toggleMute,
+                    icon: Icon(_muted ? Icons.mic_off : (_listening ? Icons.graphic_eq : Icons.mic)),
                     tooltip: _muted ? 'Unmute' : 'Mute',
                   ),
                 if (_connected && _aiSpeaking)
                   IconButton.filledTonal(
-                    onPressed: () => setState(() => _aiSpeaking = false),
+                    onPressed: _interruptAi,
                     icon: const Icon(Icons.stop_circle_outlined),
                     tooltip: 'Interrupt AI',
                   ),
