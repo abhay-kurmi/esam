@@ -23,9 +23,15 @@ class TokenStorage {
     await _secure.delete(key: _refreshKey);
   }
 
+  static const defaultApiUrl = 'https://esam-api-914936544957.asia-south1.run.app/api/v1';
+
   Future<String> getApiBaseUrl() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_baseUrlKey) ?? 'https://esam-api-914936544957.asia-south1.run.app/api/v1';
+    final saved = prefs.getString(_baseUrlKey);
+    if (saved == null || saved.isEmpty || saved.contains('10.0.2.2')) {
+      return defaultApiUrl;
+    }
+    return saved;
   }
 
   Future<void> setApiBaseUrl(String url) async {
