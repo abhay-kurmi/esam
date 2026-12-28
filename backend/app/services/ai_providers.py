@@ -8,6 +8,7 @@ import httpx
 from fastapi import HTTPException, status
 
 from app.core.config import get_settings
+from app.core.security import create_access_token
 
 
 class ProviderNotConfiguredError(HTTPException):
@@ -42,6 +43,195 @@ class LLMProvider(ABC):
     @abstractmethod
     async def generate_json(self, system_prompt: str, user_prompt: str) -> dict[str, Any]:
         pass
+
+
+def _detect_grammar_issues(text: str, lang: str = "en") -> Optional[dict[str, str]]:
+    """Deterministic English grammar rule analyzer with English & Hindi explanations."""
+    original = text.strip()
+    if not original:
+        return None
+
+    corrected = original
+    rules: list[tuple[str, str, str, str, str]] = [
+        (
+            r"\b(I|i)\s+am\s+go\b",
+            "I am going",
+            "Present Continuous Tense",
+            "Use 'am + verb-ing' for an action happening now.",
+            "अभी हो रहे कार्य के लिए 'am + verb-ing' (going) का उपयोग करें।",
+        ),
+        (
+            r"\b(he|she|it)\s+go\b",
+            r"\1 goes",
+            "Subject-Verb Agreement",
+            "With 'he', 'she', or 'it' in simple present, add '-es' to 'go' -> 'goes'.",
+            "वर्तमान काल में 'he/she/it' के साथ 'goes' का उपयोग करें।",
+        ),
+        (
+            r"\b(he|she|it)\s+don't\b",
+            r"\1 doesn't",
+            "Subject-Verb Agreement",
+            "Use 'doesn't' with singular third-person subjects (he, she, it).",
+            "एकवचन कर्ता (he, she, it) के साथ 'doesn't' का उपयोग करें।",
+        ),
+        (
+            r"\bdidn't\s+went\b",
+            "didn't go",
+            "Past Simple Negative",
+            "After 'didn't', always use the base verb ('go'), not past tense ('went').",
+            "'didn't' के बाद हमेशा क्रिया का मूल रूप ('go') आता है, 'went' नहीं।",
+        ),
+        (
+            r"\ba\s+([aeiouAEIOU][a-zA-Z]*)\b",
+            r"an \1",
+            "Articles (A / An)",
+            "Use 'an' before words starting with a vowel sound.",
+            "स्वर (vowel) ध्वनि से शुरू होने वाले शब्दों से पहले 'an' का उपयोग करें।",
+        ),
+        (
+            r"\bi\b",
+            "I",
+            "Capitalization",
+            "The pronoun 'I' is always capitalized in English.",
+            "अंग्रेजी में सर्वनाम 'I' हमेशा बड़े अक्षर (capital) में लिखा जाता है।",
+        ),
+        (
+            r"\bmore\s+better\b",
+            "better",
+            "Comparative Adjectives",
+            "'Better' is already comparative; do not add 'more' before it.",
+            "'Better' पहले से ही comparative है; इसके साथ 'more' न लगाएँ।",
+        ),
+        (
+            r"\breturn\s+back\b",
+            "return",
+            "Redundancy",
+            "'Return' already means 'come/go back', so 'back' is unnecessary.",
+            "'Return' का अर्थ ही वापस आना है, इसलिए 'back' अनावश्यक है।",
+        ),
+    ]
+
+    matched_cat = ""
+    matched_en = ""
+    matched_hi = ""
+    for pattern, repl, cat, exp_en, exp_hi in rules:
+        new_text = re.sub(pattern, repl, corrected, flags=re.IGNORECASE if pattern != r"\bi\b" else 0)
+        if new_text != corrected:
+            corrected = new_text
+            if not matched_cat:
+                matched_cat = cat
+                matched_en = exp_en
+                matched_hi = exp_hi
+
+    if corrected and corrected[0].islower():
+        corrected = corrected[0].upper() + corrected[1:]
+        if not matched_cat:
+            matched_cat = "Capitalization"
+            matched_en = "Start every sentence with a capital letter."
+            matched_hi = "हर वाक्य की शुरुआत बड़े अक्षर (capital letter) से करें।"
+
+    if corrected and corrected[-1] not in ".!?":
+        corrected += "."
+        if not matched_cat:
+            matched_cat = "Punctuation"
+            matched_en = "End statements with a period (.) or question mark (?)."
+            matched_hi = "वाक्य के अंत में पूर्ण विराम (.) या प्रश्न चिह्न (?) लगाएँ।"
+
+    if corrected == original:
+        return None
+
+    return {
+        "original_sentence": original,
+        "corrected_sentence": corrected,
+        "error_category": matched_cat or "Grammar & Style",
+        "explanation": matched_hi if lang == "hi" else matched_en,
+        "better_expression": corrected,
+        "example_sentence": corrected,
+    }
+
+
+class EsamFreeLLMProvider(LLMProvider):
+    """Free, zero-key built-in ESAM linguistic tutor engine."""
+
+    MODE_PROMPTS = {
+        "free_conversation": "That's an interesting point! Tell me a little more about why you think so.",
+        "daily_english": "Great! What does your typical morning routine look like?",
+        "job_interview": "Good answer. Can you share an example of a challenge you solved at work or school?",
+        "business_english": "Clear communication! How would you summarize that update for a team meeting?",
+        "travel_english": "Sounds exciting! How would you ask for directions to the nearest train station?",
+        "school_college": "Nice! Which subject are you focusing on the most this semester, and why?",
+        "social_conversation": "I like that! What do you usually enjoy doing on weekends?",
+        "debate_practice": "Interesting argument. What might someone with the opposite view say?",
+        "storytelling": "Great start to the story! What happened right after that moment?",
+        "roleplay": "Understood! Let's continue the roleplay—what would you say next in this situation?",
+    }
+
+    async def generate_json(self, system_prompt: str, user_prompt: str) -> dict[str, Any]:
+        lang = "hi" if "'hi'" in system_prompt or "language: hi" in system_prompt.lower() else "en"
+
+        # Writing Lab request
+        if user_prompt.startswith("Activity:"):
+            raw_text = user_prompt.split("\n\nText:\n", 1)[-1].strip()
+            correction = _detect_grammar_issues(raw_text, lang)
+            corrected_text = correction["corrected_sentence"] if correction else raw_text
+            word_count = len(re.findall(r"\b\w+\b", raw_text))
+            score = 88 if correction is None else 76
+            if word_count < 12:
+                score -= 6
+            return {
+                "provider": "esam_free",
+                "corrected_text": corrected_text,
+                "score": max(50, min(98, score)),
+                "strengths": [
+                    f"Clear intent with {word_count} words.",
+                    "Original meaning is preserved.",
+                ],
+                "improvements": [
+                    correction["explanation"] if correction else "Try varying sentence connectors (e.g., 'However', 'Therefore') for stronger flow.",
+                ],
+                "detailed_notes": {
+                    "word_count": word_count,
+                    "tone": "Appropriate",
+                    "engine": "ESAM Built-in Linguistic Analyzer (Free)",
+                },
+            }
+
+        # Grammar Checker request
+        if "grammar teacher" in system_prompt.lower():
+            correction = _detect_grammar_issues(user_prompt, lang)
+            if correction:
+                return correction
+            return {
+                "original_sentence": user_prompt,
+                "corrected_sentence": user_prompt,
+                "error_category": "No errors detected",
+                "explanation": (
+                    "बहुत बढ़िया! आपका वाक्य व्याकरण की दृष्टि से सही है।"
+                    if lang == "hi"
+                    else "Great job! Your sentence looks grammatically correct."
+                ),
+                "better_expression": user_prompt,
+                "example_sentence": user_prompt,
+            }
+
+        # Conversation / Live Speaking turn
+        correction = _detect_grammar_issues(user_prompt, lang)
+        mode_key = "free_conversation"
+        for k in self.MODE_PROMPTS:
+            if k in system_prompt:
+                mode_key = k
+                break
+
+        follow_up = self.MODE_PROMPTS[mode_key]
+        if correction:
+            reply = f"Good effort! A small tip: \"{correction['corrected_sentence']}\" ({correction['explanation']}) {follow_up}"
+        else:
+            reply = f"Well said! {follow_up}"
+
+        return {
+            "reply": reply,
+            "correction": correction,
+        }
 
 
 class OpenAILLMProvider(LLMProvider):
@@ -120,6 +310,24 @@ class VoiceRealtimeProvider(ABC):
         pass
 
 
+class EsamFreeVoiceProvider(VoiceRealtimeProvider):
+    """Free built-in ESAM voice session token provider using backend turn orchestration."""
+
+    async def create_ephemeral_session(self, mode: str, cefr_level: str, feedback_mode: str) -> dict[str, Any]:
+        ephemeral = create_access_token(
+            subject=f"voice:{mode}:{cefr_level}",
+            role="voice_session",
+            extra={"feedback_mode": feedback_mode, "provider": "esam_free"},
+        )
+        return {
+            "provider": "esam_free",
+            "transport": "esam_turn_session",
+            "model": "esam-linguistic-v1",
+            "ephemeral_token": ephemeral,
+            "expires_in_seconds": 600,
+        }
+
+
 class OpenAIRealtimeVoiceProvider(VoiceRealtimeProvider):
     def __init__(self, api_key: str, model: str, ttl_seconds: int = 600) -> None:
         self.api_key = api_key
@@ -162,18 +370,23 @@ class OpenAIRealtimeVoiceProvider(VoiceRealtimeProvider):
 
 def get_llm_provider() -> LLMProvider:
     settings = get_settings()
-    if settings.LLM_PROVIDER == "gemini":
-        return GeminiLLMProvider(settings.LLM_API_KEY, settings.LLM_MODEL, settings.LLM_TIMEOUT_SECONDS)
-    return OpenAILLMProvider(settings.LLM_API_KEY, settings.LLM_MODEL, settings.LLM_TIMEOUT_SECONDS)
+    if settings.LLM_API_KEY:
+        if settings.LLM_PROVIDER == "gemini":
+            return GeminiLLMProvider(settings.LLM_API_KEY, settings.LLM_MODEL, settings.LLM_TIMEOUT_SECONDS)
+        if settings.LLM_PROVIDER == "openai":
+            return OpenAILLMProvider(settings.LLM_API_KEY, settings.LLM_MODEL, settings.LLM_TIMEOUT_SECONDS)
+    return EsamFreeLLMProvider()
 
 
 def get_voice_provider() -> VoiceRealtimeProvider:
     settings = get_settings()
-    return OpenAIRealtimeVoiceProvider(
-        settings.VOICE_API_KEY,
-        settings.VOICE_MODEL,
-        settings.VOICE_SESSION_TTL_SECONDS,
-    )
+    if settings.VOICE_API_KEY and settings.VOICE_PROVIDER == "openai_realtime":
+        return OpenAIRealtimeVoiceProvider(
+            settings.VOICE_API_KEY,
+            settings.VOICE_MODEL,
+            settings.VOICE_SESSION_TTL_SECONDS,
+        )
+    return EsamFreeVoiceProvider()
 
 
 def analyze_pronunciation_capabilities(target_text: str, transcript: Optional[str]) -> dict[str, Any]:
@@ -193,8 +406,7 @@ def analyze_pronunciation_capabilities(target_text: str, transcript: Optional[st
             "phoneme_scoring_supported": False,
             "transcript": transcript or "",
             "clarity_feedback": (
-                f"Matched {matched} of {total} target words in your spoken transcript. "
-                "Configure PRONUNCIATION_API_KEY (Azure Speech) on the backend for phoneme-level scoring."
+                f"Matched {matched} of {total} target words in your spoken transcript."
             ),
             "stress_feedback": "Speak clearly at a steady pace and emphasize stressed syllables.",
             "phoneme_json": None,

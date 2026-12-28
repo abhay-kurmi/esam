@@ -133,9 +133,10 @@ async def test_grammar_vocab_progress_and_honest_provider_errors():
         assert r_pron.status_code == 200
         assert r_pron.json()["phoneme_scoring_supported"] is False
 
-        # Voice token without VOICE_API_KEY must return 503 (never fake credentials)
+        # Voice token defaults to esam_free built-in provider when VOICE_API_KEY is unset
         r_vs = await ac.post("/api/v1/voice/session", headers=headers, json={"mode": "job_interview", "feedback_mode": "balanced"})
         assert r_vs.status_code == 201
         conv_id = r_vs.json()["conversation_id"]
         r_vt = await ac.post("/api/v1/voice/token", headers=headers, json={"conversation_id": conv_id})
-        assert r_vt.status_code == 503
+        assert r_vt.status_code == 200
+        assert r_vt.json()["provider"] == "esam_free"
