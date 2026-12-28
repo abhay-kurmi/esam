@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "master-encoder-p7jcg",
+    "production": "master-encoder-p7jcg"
+  }
+}

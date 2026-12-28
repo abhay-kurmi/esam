@@ -25,7 +25,7 @@ class TokenStorage {
 
   Future<String> getApiBaseUrl() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_baseUrlKey) ?? 'http://10.0.2.2:8000/api/v1';
+    return prefs.getString(_baseUrlKey) ?? 'https://esam-api-914936544957.asia-south1.run.app/api/v1';
   }
 
   Future<void> setApiBaseUrl(String url) async {

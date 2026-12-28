@@ -32,3 +32,4 @@ app/android/app/release/
 releases/*.apk
 releases/*.aab
 app/android/key.properties
+backend/vendor/
