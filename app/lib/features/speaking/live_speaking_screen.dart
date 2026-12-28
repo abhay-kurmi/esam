@@ -87,7 +87,10 @@ class _LiveSpeakingScreenState extends ConsumerState<LiveSpeakingScreen> {
   }
 
   Future<void> _speakAi(String text) async {
-    if (text.trim().isEmpty) return;
+    if (text.trim().isEmpty) {
+      if (_connected && !_muted) await _startListening();
+      return;
+    }
     await _stt.stop();
     if (mounted) {
       setState(() {
@@ -97,6 +100,14 @@ class _LiveSpeakingScreenState extends ConsumerState<LiveSpeakingScreen> {
       });
     }
     await _tts.speak(text);
+    // Safety fallback if TTS engine does not fire onDone within estimated speech duration
+    final estSeconds = (text.split(' ').length / 2.2).ceil().clamp(3, 15);
+    Future.delayed(Duration(seconds: estSeconds), () {
+      if (mounted && _aiSpeaking) {
+        setState(() => _aiSpeaking = false);
+        if (_connected && !_muted) _startListening();
+      }
+    });
   }
 
   Future<void> _startListening() async {
@@ -323,8 +334,14 @@ class _LiveSpeakingScreenState extends ConsumerState<LiveSpeakingScreen> {
             if (_connected) ...[
               Row(
                 children: [
+                  IconButton.filledTonal(
+                    onPressed: _listening ? () => _stt.stop() : _startListening,
+                    icon: Icon(_listening ? Icons.graphic_eq : Icons.mic, color: _listening ? EsamColors.success : EsamColors.primary),
+                    tooltip: _listening ? 'Listening...' : 'Tap to Speak',
+                  ),
+                  const SizedBox(width: 8),
                   Expanded(
-                    child: EsamTextField(controller: _utteranceCtrl, label: 'Or type live utterance...'),
+                    child: EsamTextField(controller: _utteranceCtrl, label: 'Speak or type here...'),
                   ),
                   const SizedBox(width: 8),
                   IconButton.filled(

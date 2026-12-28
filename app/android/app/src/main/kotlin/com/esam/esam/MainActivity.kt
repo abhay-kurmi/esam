@@ -45,9 +45,13 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                     val text = call.argument<String>("text") ?: ""
                     if (ttsReady && text.isNotEmpty()) {
                         val params = Bundle()
-                        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "esam_utt_${System.currentTimeMillis()}")
-                        result.success(true)
+                        val res = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "esam_utt_${System.currentTimeMillis()}")
+                        if (res != TextToSpeech.SUCCESS) {
+                            runOnUiThread { channel?.invokeMethod("onDone", null) }
+                        }
+                        result.success(res == TextToSpeech.SUCCESS)
                     } else {
+                        runOnUiThread { channel?.invokeMethod("onDone", null) }
                         result.success(false)
                     }
                 }

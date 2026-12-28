@@ -222,8 +222,15 @@ class EsamFreeLLMProvider(LLMProvider):
                 mode_key = k
                 break
 
+        q_lower = user_prompt.lower().strip()
+        answer = self._answer_question(q_lower, lang)
         follow_up = self.MODE_PROMPTS[mode_key]
-        if correction:
+
+        if answer:
+            reply = answer
+            if correction:
+                reply = f"Tip: \"{correction['corrected_sentence']}\" ({correction['explanation']})\n\n{answer}"
+        elif correction:
             reply = f"Good effort! A small tip: \"{correction['corrected_sentence']}\" ({correction['explanation']}) {follow_up}"
         else:
             reply = f"Well said! {follow_up}"
@@ -232,6 +239,32 @@ class EsamFreeLLMProvider(LLMProvider):
             "reply": reply,
             "correction": correction,
         }
+
+    def _answer_question(self, q: str, lang: str = "en") -> Optional[str]:
+        qa_pairs = [
+            (("hello", "hi", "hey", "good morning", "good evening"), "Hello! I'm glad to practice English with you today. How was your day, or what topic would you like to practice?"),
+            (("how are you", "how r u"), "I'm doing great, thank you for asking! How are you feeling today, and what would you like to talk about?"),
+            (("who are you", "what is your name", "what's your name"), "I am ESAM, your AI English learning companion. I can help you practice speaking, grammar, vocabulary, and writing!"),
+            (("noun", "nouns"), "A noun is a word that names a person, place, thing, or idea (for example: 'teacher', 'India', 'book', 'confidence'). Try making a sentence with two nouns!"),
+            (("verb", "verbs"), "A verb expresses an action or state of being (like 'speak', 'learn', 'is', 'have'). Every complete English sentence needs a verb."),
+            (("adjective", "adjectives"), "An adjective describes or modifies a noun (for example: 'confident speaker', 'clear explanation')."),
+            (("adverb", "adverbs"), "An adverb describes a verb, adjective, or another adverb—often ending in '-ly' (for example: 'She speaks fluently')."),
+            (("tense", "tenses"), "English has three main time frames: Present (I speak), Past (I spoke), and Future (I will speak), each with Simple, Continuous, Perfect, and Perfect Continuous forms."),
+            (("article", "articles", "a and an", "a, an, the"), "Use 'a' before consonant sounds (a book), 'an' before vowel sounds (an apple, an hour), and 'the' for specific things both speaker and listener know."),
+            (("preposition", "in on at", "in and on"), "For time/place: 'at' is for exact points (at 5 PM, at the door), 'on' is for surfaces and days (on the table, on Monday), and 'in' is for enclosed spaces, months, and years (in India, in July)."),
+            (("improve", "fluent", "fluency", "speak better", "how to learn english"), "To build fluency fast: speak out loud for 10–15 minutes daily, learn phrases instead of isolated words, and don't fear mistakes—every correction makes you stronger!"),
+            (("thank you", "thanks"), "You're very welcome! Keep practicing—you're making great progress. What should we talk about next?"),
+        ]
+        for keywords, response in qa_pairs:
+            if any(k in q for k in keywords):
+                return response
+        if "?" in q or q.startswith(("what ", "how ", "why ", "when ", "where ", "who ", "can you ", "explain ")):
+            return f"That's a great question about '{user_prompt_clean(q)}'. In English, focus on clear Subject + Verb + Object order. Try giving me an example sentence so we can practice it together!"
+        return None
+
+
+def user_prompt_clean(q: str) -> str:
+    return q.rstrip("?").strip()[:60]
 
 
 class OpenAILLMProvider(LLMProvider):
