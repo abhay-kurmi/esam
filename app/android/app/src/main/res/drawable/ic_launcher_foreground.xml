@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Speech ring -->
+    <path
+        android:pathData="M54,24 A30,30 0 1,0 78,72 L84,82 L70,77 A30,30 0 0,0 54,24 Z"
+        android:strokeWidth="5.5"
+        android:strokeColor="#8B5CF6"
+        android:fillColor="#00000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Ascending voice/progress bars -->
+    <path android:fillColor="#38BDF8" android:pathData="M41,50 h6 v14 h-6 z" />
+    <path android:fillColor="#8B5CF6" android:pathData="M51,42 h6 v22 h-6 z" />
+    <path android:fillColor="#38BDF8" android:pathData="M61,35 h6 v29 h-6 z" />
+</vector>
